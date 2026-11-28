@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.0] — 2026-11-28
+
+### Novità
+
+- modelHints, a line for the model in the result of a failed command
+
 ## [0.9.0] — 2026-11-20
 
 ### Novità
