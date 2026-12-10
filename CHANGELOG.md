@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.1] — 2026-12-10
+
+### Correzioni
+
+- show fresh tokens apart from cache reads in the band
+
 ## [0.10.0] — 2026-11-28
 
 ### Novità
