@@ -242,6 +242,27 @@ test('missing usage fields do not turn the token count into NaN', async ($, on) 
   expect((await $.command.run({ command: 'effort-log' })).text).toContain('tok=15')
 })
 
+test('the band shows fresh tokens apart from cache reads, in compact form', async ($, on) => {
+  toolFloors(on, [], { text: 'ok' })
+  on('session.usage', () => ({ value: { context: { percent: 21 } } }) as any)
+
+  await $.prompt.submit({ text: 'go' })
+  await $.turn.complete({
+    ...turnDone('c'),
+    usage: { input_tokens: 400, output_tokens: 2000, cache_creation_input_tokens: 16000, cache_read_input_tokens: 1203449 },
+  } as any)
+
+  const band = await $.ui.mount({
+    plugin: 'effort-guard',
+    surface: 'terminal',
+    component: 'AbovePrompt',
+    props: { hasSurvey: false, bodyColumns: 80 },
+  })
+  const texts = (await band.findAll({ type: 'Text' })).map((t: any) => t.text).join(' ')
+  expect(texts).toContain('last turn 18.4k tok (+1.2M cached)')
+  expect((await $.command.run({ command: 'effort-log' })).text).toContain('tok=18400')
+})
+
 test('an unreadable store is reported, not shown as an empty log', async ($, on) => {
   on('store.get', () => {
     throw new Error('store file is malformed')
