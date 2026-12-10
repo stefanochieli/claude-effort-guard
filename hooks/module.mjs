@@ -35,6 +35,7 @@ const metrics = atom(
     contextPercent: null,
     lastKnownContextPercent: null,
     lastTurnTokens: null,
+    lastTurnCachedTokens: null,
     consecutiveStruggles: 0,
     lastStruggleCommand: null,
     lastStruggleReason: null,
@@ -226,6 +227,21 @@ function bar(percent, width = 10) {
   return '█'.repeat(filled) + '·'.repeat(width - filled)
 }
 
+// 1219849 -> 1.2M, 18432 -> 18.4k, 950 -> 950.
+function compact(n) {
+  if (typeof n !== 'number' || !Number.isFinite(n)) {
+    return '?'
+  }
+  if (n >= 1e6) {
+    return `${(n / 1e6).toFixed(1)}M`
+  }
+  if (n >= 1e3) {
+    return `${(n / 1e3).toFixed(1)}k`
+  }
+
+  return String(n)
+}
+
 function money(usd) {
   return typeof usd === 'number' ? `$${usd.toFixed(2)}` : null
 }
@@ -396,12 +412,13 @@ export function register(on, options) {
     }
 
     const usage = e.usage
+    // Fresh work of the turn (new input, output, cache writes) apart from the
+    // context re-read from cache, which is billed once per model call and would
+    // dwarf the real figure after a long tool loop.
     const lastTurnTokens = usage
-      ? (usage.input_tokens ?? 0) +
-        (usage.output_tokens ?? 0) +
-        (usage.cache_read_input_tokens ?? 0) +
-        (usage.cache_creation_input_tokens ?? 0)
+      ? (usage.input_tokens ?? 0) + (usage.output_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0)
       : null
+    const lastTurnCachedTokens = usage ? (usage.cache_read_input_tokens ?? 0) : null
 
     // Struggle tracking and the toast must not depend on usage reporting
     // succeeding, so a failure here degrades to unknown figures instead of
@@ -438,6 +455,7 @@ export function register(on, options) {
       // A failed reading must not re-arm the context or rate-limit toast.
       lastKnownContextPercent: contextPercent ?? prev.lastKnownContextPercent ?? null,
       lastTurnTokens,
+      lastTurnCachedTokens,
       consecutiveStruggles,
       lastStruggleCommand: struggled ? (command ?? prev.lastStruggleCommand) : neutral ? prev.lastStruggleCommand : null,
       lastStruggleReason: struggled ? reason : neutral ? (prev.lastStruggleReason ?? null) : null,
@@ -611,6 +629,7 @@ export function register(on, options) {
       contextPercent: null,
       lastKnownContextPercent: null,
       lastTurnTokens: null,
+      lastTurnCachedTokens: null,
       consecutiveStruggles: 0,
       lastStruggleCommand: null,
       lastStruggleReason: null,
@@ -749,7 +768,7 @@ export function register(on, options) {
     if (typeof m.rateLimitPercent === 'number') {
       parts.push(`limit ${m.rateLimitPercent}%`)
     }
-    parts.push(`last turn ${m.lastTurnTokens ?? '?'} tok`)
+    parts.push(`last turn ${compact(m.lastTurnTokens)} tok${m.lastTurnCachedTokens ? ` (+${compact(m.lastTurnCachedTokens)} cached)` : ''}`)
     if (m.consecutiveStruggles > 0) {
       parts.push(`struggling x${m.consecutiveStruggles}/${threshold}`)
     }

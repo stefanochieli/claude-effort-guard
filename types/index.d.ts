@@ -10,8 +10,10 @@ export type Metrics = {
   contextPercent: number | null
   /** Last context percentage that could be read; keeps the context toast armed state across a failed reading. */
   lastKnownContextPercent: number | null
-  /** input + output + cache read + cache creation tokens of the last turn: dominated by the context re-read from cache. */
+  /** input + output + cache creation tokens of the last turn: the fresh work, without the cache re-reads. */
   lastTurnTokens: number | null
+  /** Cache-read tokens of the last turn, summed over every model call of the turn: large after a long tool loop. */
+  lastTurnCachedTokens?: number | null
   consecutiveStruggles: number
   /** Redacted (no tokens, passwords or URL credentials) and shortened copy of the command. */
   lastStruggleCommand: string | null
