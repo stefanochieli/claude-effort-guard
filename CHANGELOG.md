@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.2] — 2026-12-22
+
+### Correzioni
+
+- keep longer rerun commands whole
+- rerun command and struggle tracking gaps found on real Maven, Gradle and Angular output
+
 ## [0.10.1] — 2026-12-10
 
 ### Correzioni
