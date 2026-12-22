@@ -18,7 +18,7 @@ const MAX_SESSION_LOGS = 20
 const SHOWN_TURNS = 50
 const STORED_COMMAND_CHARS = 120
 const TOAST_COMMAND_CHARS = 60
-const RERUN_CHARS = 300
+const RERUN_CHARS = 600
 // Reading the same file this many times in one turn, with no successful edit
 // of it in between, is the model looking for something it does not find.
 const READ_LOOP = 3
