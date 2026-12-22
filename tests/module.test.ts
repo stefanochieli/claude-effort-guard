@@ -673,3 +673,68 @@ test('buildToolHint: empty without rerun or streak', () => {
   expect(buildToolHint({ command: 'x', rerun: null, streak: 0 })).toBe(null)
   expect(buildToolHint({ command: 'x', rerun: 'pytest a', streak: 0 })).toBe('effort-guard: to rerun only the failing tests: pytest a')
 })
+
+// A floor whose output depends on the command, to interleave passes and failures.
+function turnFloors(on: any) {
+  mock.store(on)
+  on('ui.toast', () => ({ value: undefined }))
+  on('turn.complete', ($: any, e: any) => ({ text: e.answer }))
+}
+
+function byCommand(on: any, failing: Set<string>) {
+  turnFloors(on)
+  on('tool.call', { tool: 'Bash' }, ($: any, e: any) => {
+    const text = failing.has(e.command) ? '1 failing' : 'ok'
+
+    return { result: { stdout: text, stderr: '' }, text }
+  })
+}
+
+const lastLine = async ($: any) => (await $.command.run({ command: 'effort-log' })).text.split('\n').pop()
+
+test('fixing the last failing command does not clear an earlier one still failing', async ($, on) => {
+  const failing = new Set(['npm test', 'mvn test'])
+  byCommand(on, failing)
+
+  await $.tool.call({ tool: 'Bash', command: 'npm test' })
+  await $.tool.call({ tool: 'Bash', command: 'mvn test' })
+  failing.delete('mvn test')
+  await $.tool.call({ tool: 'Bash', command: 'mvn test' })
+  await $.turn.complete(turnDone('one-left'))
+  expect(await lastLine($)).toContain('STRUGGLE')
+
+  await $.tool.call({ tool: 'Bash', command: 'npm test' })
+  await $.tool.call({ tool: 'Bash', command: 'mvn test' })
+  failing.delete('npm test')
+  await $.tool.call({ tool: 'Bash', command: 'npm test' })
+  await $.tool.call({ tool: 'Bash', command: 'mvn test' })
+  await $.turn.complete(turnDone('all-fixed'))
+  expect(await lastLine($)).toContain('streak=0')
+})
+
+test('long commands that differ only at the end are two commands', async ($, on) => {
+  const first = `cd ${'very-long-directory/'.repeat(10)} && npm test a`
+  const second = `${first.slice(0, -1)}b`
+  byCommand(on, new Set([first, second]))
+
+  await $.tool.call({ tool: 'Bash', command: first })
+  await $.tool.call({ tool: 'Bash', command: second })
+  await $.turn.complete(turnDone('two'))
+
+  expect(await lastLine($)).not.toContain('repeated_error')
+})
+
+test('a refused Bash call does not count as the command passing', async ($, on) => {
+  let refuse = false
+  turnFloors(on)
+  on('tool.call', { tool: 'Bash' }, () =>
+    refuse ? { deny: 'no' } : { result: { stdout: '1 failing', stderr: '' }, text: '1 failing' },
+  )
+
+  await $.tool.call({ tool: 'Bash', command: 'npm test' })
+  refuse = true
+  await $.tool.call({ tool: 'Bash', command: 'npm test' })
+  await $.turn.complete(turnDone('denied'))
+
+  expect(await lastLine($)).toContain('STRUGGLE')
+})
