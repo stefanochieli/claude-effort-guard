@@ -294,6 +294,11 @@ export function redactCommand(command, max = 60) {
     .replace(/\b(_auth(?:Token)?|aws_secret_access_key|aws_session_token)(\s+)\S+/gi, '$1$2***')
     // JSON bodies: {"password":"x"}, also with the quotes escaped.
     .replace(/(\\?"(?:password|passwd|pass|secret|token|api[_-]?key|access[_-]?token|client[_-]?secret)\\?"\s*:\s*)\\?"[^"\\]*\\?"/gi, '$1"***"')
+    // keytool -storepass x, -keypass x; openssl -passin pass:x
+    .replace(new RegExp(String.raw`(\s-(?:src|dest)?(?:store|key)pass(?:word)?\s+)${value}`, 'g'), '$1***')
+    .replace(/\b(pass:)[^\s"']+/g, '$1***')
+    // curl -u "user:pass word"
+    .replace(/(\s(?:-u|--user)(?:=|\s+))(["'])[^\s:"']+:[^"']*\2/g, '$1$2***$2')
     // curl -u user:password
     .replace(/(\s(?:-u|--user)(?:=|\s+))[^\s:]+:\S+/g, '$1***')
     // Headers such as "X-API-Key: abc" (the Authorization one is covered above).

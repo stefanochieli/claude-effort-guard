@@ -17,6 +17,8 @@ export type Metrics = {
   consecutiveStruggles: number
   /** Redacted (no tokens, passwords or URL credentials) and shortened copy of the command. */
   lastStruggleCommand: string | null
+  /** Hash of the whole command, to tell the same failure across turns. */
+  lastStruggleKey?: string | null
   lastStruggleReason?: Reason | null
   /** Session cost so far in USD, as /cost totals it; null where the host keeps no cost ledger. */
   costUsd?: number | null
@@ -36,6 +38,12 @@ export type Turn = {
   /** Reads per file path (and per offset/limit range) in this turn, reset by a successful edit of the file. */
   reads?: Record<string, number>
   rerun?: string | null
+  /** Hash of the last failing command. */
+  key?: string | null
+  /** Hashes of the commands still failing in this turn; a later success removes one. */
+  pending?: string[]
+  /** Cause that no passing command undoes (failed edit, read loop). */
+  other?: Reason | null
   /** modelHints: the rerun line was already given to the model in this turn. */
   rerunHinted?: boolean
   /** modelHints: the streak line was already given to the model in this turn. */

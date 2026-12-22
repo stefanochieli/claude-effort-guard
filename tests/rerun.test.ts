@@ -64,3 +64,62 @@ test('Maven: unit tests and ITs failing together get both properties', () => {
     'mvn verify -Dtest=AuditTest#baz -Dsurefire.failIfNoSpecifiedTests=false -Dit.test=FooIT#bar -Dfailsafe.failIfNoSpecifiedTests=false',
   )
 })
+
+// The outputs below are cut from real runs: Maven 3.9 / Surefire 3.5, Gradle 8.14, Angular 22.
+test('Maven: a failing @BeforeAll reruns the class, and lifecycle methods are not targets', () => {
+  const out = [
+    '[ERROR] com.acme.BarTest.one -- Time elapsed: 0.028 s <<< ERROR!',
+    '[ERROR] com.acme.FooTest -- Time elapsed: 0.004 s <<< ERROR!',
+    '[ERROR] Errors: ',
+    '[ERROR]   BarTest.init:4 IllegalState x',
+    '[ERROR]   FooTest.setup:4 IllegalState db down',
+  ].join('\n')
+
+  expect(suggestRerun('mvn test', out)).toBe('mvn test -Dtest=BarTest#one,FooTest -Dsurefire.failIfNoSpecifiedTests=false')
+})
+
+test('Maven: settings, profiles, properties and env vars are repeated, the goals are not', () => {
+  const out = '[ERROR] com.acme.FooTest.bar(int)[1] -- Time elapsed: 0.01 s <<< FAILURE!'
+
+  expect(suggestRerun('TZ=UTC mvn -s ci.xml -P it -Dspring.profiles.active=test -Dtest=Old --projects=api clean install', out)).toBe(
+    'TZ=UTC mvn -s ci.xml -P it -Dspring.profiles.active=test --projects=api test -Dtest=FooTest#bar -Dsurefire.failIfNoSpecifiedTests=false',
+  )
+})
+
+test('many failures become classes, and too many classes give no suggestion', () => {
+  const failed = (cls: number, n: number) => Array.from({ length: cls }, (_, c) => Array.from({ length: n }, (_, i) => `[ERROR]   T${c}Test.m${i}:1 x`)).flat().join('\n')
+
+  expect(suggestRerun('mvn test', failed(2, 4))).toBe('mvn test -Dtest=T0Test,T1Test -Dsurefire.failIfNoSpecifiedTests=false')
+  expect(suggestRerun('mvn test', failed(11, 1))).toBe(null)
+})
+
+test('Gradle: parameterized, nested and display-name failures are all covered', () => {
+  const out = [
+    '> Task :api:test',
+    'FooTest > says hello world FAILED',
+    'BarTest > param(int) > [1] 1 FAILED',
+    'BazTest > Inner > deep() FAILED',
+    '> Task :api:test FAILED',
+  ].join('\n')
+
+  expect(suggestRerun('./gradlew -p backend build', out)).toBe(
+    "./gradlew -p backend :api:test --tests FooTest --tests BarTest.param --tests 'BazTest$Inner.deep'",
+  )
+})
+
+test('ng test with a Vitest project label, directly and through npm', () => {
+  const coloured = ' FAIL   ngp  src/app/app.spec.ts > App > should create the app'
+  const plain = ' FAIL  |ngp| src/app/app.spec.ts > App > should create the app'
+
+  expect(suggestRerun('ng test ngp', coloured)).toBe('npx ng test ngp --watch=false --include=src/app/app.spec.ts')
+  expect(suggestRerun('npm test', `> ng test\n${plain}`)).toBe('npm test -- --watch=false --include=src/app/app.spec.ts')
+})
+
+test('the package, the script and the runner config stay in the rerun', () => {
+  const out = 'FAIL src/a.spec.ts'
+
+  expect(suggestRerun('npm --prefix web test', out)).toBe('npm --prefix web test -- src/a.spec.ts')
+  expect(suggestRerun('pnpm --filter api run test:unit', out)).toBe('pnpm --filter api test:unit src/a.spec.ts')
+  expect(suggestRerun('yarn workspace api test', out)).toBe('yarn workspace api test src/a.spec.ts')
+  expect(suggestRerun('CI=1 npx jest -c jest.e2e.js --runInBand', out)).toBe('CI=1 npx jest -c jest.e2e.js src/a.spec.ts')
+})

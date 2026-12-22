@@ -239,3 +239,9 @@ test('redactCommand stays fast on very long commands', () => {
   redactCommand('x-'.repeat(30000) + '=1')
   expect(Date.now() - start).toBeLessThan(500)
 })
+
+test('redactCommand hides Java keystore, openssl and quoted curl passwords', () => {
+  const shown = redactCommand('keytool -storepass changeit -keypass s3cret; openssl rsa -passin pass:abc; curl -u "bob:pa ss" u', 200)
+
+  for (const secret of ['changeit', 's3cret', 'abc', 'pa ss']) expect(shown).not.toContain(secret)
+})
