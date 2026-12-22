@@ -6,21 +6,80 @@ import { isTestCommand } from './detect.mjs'
 
 // eslint-disable-next-line no-control-regex
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]/g
-const TAIL_CHARS = 8000
+// Wider than the detection tail: every failed test must be seen, and the
+// runners print the detail of each one before their summary.
+const TAIL_CHARS = 40000
+// Beyond MAX_TARGETS tests the rerun names classes (or files) instead, and
+// beyond MAX_GROUPS of those the whole suite is the right command: a shorter
+// list would silently skip failures.
 const MAX_TARGETS = 5
+const MAX_GROUPS = 10
+
+const ENV_ASSIGNMENT = /^[A-Za-z_]\w*=/
 
 function unique(list) {
-  return [...new Set(list)].slice(0, MAX_TARGETS)
+  return [...new Set(list)]
+}
+
+// Files or ids, grouped by `groupOf` when there are too many; [] when even the
+// groups are too many to name.
+function limit(ids, groupOf) {
+  const all = unique(ids)
+  if (all.length <= MAX_TARGETS) {
+    return all
+  }
+  const groups = groupOf ? unique(all.map(groupOf)) : all
+
+  return groups.length <= MAX_GROUPS ? groups : []
+}
+
+// `{ cls, method }` targets as `cls<sep>method`; a class that failed as a whole
+// (method null) absorbs its methods.
+function testIds(targets, sep) {
+  const whole = new Set(targets.filter(t => !t.method).map(t => t.cls))
+  const ids = unique(targets.map(t => (t.method && !whole.has(t.cls) ? `${t.cls}${sep}${t.method}` : t.cls)))
+
+  return limit(ids, id => targets.find(t => id === t.cls || id === `${t.cls}${sep}${t.method}`).cls)
 }
 
 function quote(arg) {
   return /^[\w./:#@,=+-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`
 }
 
-// The first simple command of the line that ran the tests, without what
-// follows a pipe or `||` (`mvn test | tee log` -> `mvn test`).
-function head(command) {
-  return command.split(/\|\||&&|[|;]/).map(part => part.trim()).find(Boolean) ?? ''
+// Words of a command line; a quoted part stays with its word, quotes included.
+function words(line) {
+  return line.match(/(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s"'])+/g) ?? []
+}
+
+function baseName(token) {
+  return token
+    .split(/[\\/]/)
+    .pop()
+    .replace(/\.(?:cmd|bat|exe|ps1)$/i, '')
+}
+
+// `SPRING_PROFILES_ACTIVE=it ./mvnw test`: the assignments are part of the run.
+function envOf(tokens) {
+  const at = tokens.findIndex(t => !ENV_ASSIGNMENT.test(t))
+
+  return tokens.slice(0, Math.max(0, at))
+}
+
+// The flags worth repeating: `pairs` take the next word as value, `single`
+// matches a whole word.
+function keptFlags(tokens, pairs, single) {
+  const keep = []
+  for (let i = 0; i < tokens.length && tokens[i] !== '--'; i += 1) {
+    const bare = tokens[i].replace(/^["']/, '')
+    if (pairs.has(bare) && tokens[i + 1]) {
+      keep.push(tokens[i], tokens[i + 1])
+      i += 1
+    } else if (single.test(bare)) {
+      keep.push(tokens[i])
+    }
+  }
+
+  return keep
 }
 
 // The part of the command line that ran the tests, with the `cd`s before it:
@@ -39,54 +98,69 @@ function simpleClass(name) {
   return name.split('.').pop()
 }
 
+// `com.acme.FooTest.bar` -> the method; `com.acme.FooTest` (a failing
+// @BeforeAll, a class that cannot start) -> the whole class.
+function surefireName(name) {
+  const parts = name.split('.')
+  const last = parts.at(-1)
+  const isClass = /^[A-Z]/.test(last) && !/^[A-Z]/.test(parts.at(-2) ?? '')
+
+  return isClass ? { cls: last, method: null } : { cls: parts.at(-2) ?? last, method: parts.length > 1 ? last : null }
+}
+
 // Surefire / Failsafe, JUnit 4 and 5, Maven 3 and 4 wording.
 function mavenTargets(text) {
   const found = []
-  const patterns = [
-    // [ERROR] com.acme.FooTest.bar -- Time elapsed: 0.01 s <<< FAILURE!
-    /^\[ERROR\]\s+([\w.$]+)\.([\w$]+)(?:\(\))?\s+(?:--\s+)?Time elapsed:.*<<<\s*(?:FAILURE|ERROR)!/gm,
-    // [ERROR] bar(com.acme.FooTest)  Time elapsed: 0.01 s  <<< FAILURE!
-    /^\[ERROR\]\s+([\w$]+)\(([\w.$]+)\)\s+Time elapsed:.*<<<\s*(?:FAILURE|ERROR)!/gm,
-    // [ERROR]   FooTest.bar:42 expected: <1> but was: <2>
-    /^\[ERROR\]\s{2,}([\w.$]+)\.([\w$]+):\d+/gm,
-  ]
-
-  for (const [i, re] of patterns.entries()) {
-    for (const m of text.matchAll(re)) {
-      const [cls, method] = i === 1 ? [m[2], m[1]] : [m[1], m[2]]
-      found.push(`${simpleClass(cls)}#${method}`)
+  for (const m of text.matchAll(/^\[ERROR\]\s+(\S.*?)\s+(?:--\s+)?Time elapsed:.*<<<\s*(?:FAILURE|ERROR)!/gm)) {
+    // JUnit 4: bar(com.acme.FooTest), bar[1](com.acme.FooTest)
+    const four = m[1].match(/^([\w$]+)(?:\[[^\]]*\])?\(((?:[\w$]+\.)+[\w$]+)\)$/)
+    // JUnit 5: com.acme.FooTest.bar, com.acme.FooTest.bar(int)[1]
+    const five = m[1].match(/^([\w.$]+)(?:\([^)]*\))?(?:\[\d+\])?$/)
+    if (four) {
+      found.push({ cls: simpleClass(four[2]), method: four[1] })
+    } else if (five) {
+      found.push(surefireName(five[1]))
     }
   }
 
-  return unique(found)
+  // [ERROR]   FooTest.bar:42 expected: <1> but was: <2>
+  // The summary also names lifecycle methods (`FooTest.setUp:4`), which select
+  // no test: it only counts for classes the detail lines did not report.
+  const detailed = new Set(found.map(t => t.cls))
+  for (const m of text.matchAll(/^\[ERROR\]\s{2,}([\w.$]+)\.([\w$]+):\d+/gm)) {
+    if (!detailed.has(simpleClass(m[1]))) {
+      found.push({ cls: simpleClass(m[1]), method: m[2] })
+    }
+  }
+
+  return testIds(found, '#')
 }
 
-function mavenRerun(command, text) {
+const MAVEN_PAIRS = new Set([
+  '-pl', '--projects', '-f', '--file', '-s', '--settings', '-gs', '--global-settings', '-t', '--toolchains',
+  '-P', '--activate-profiles', '-D', '--define',
+])
+// Every property but the ones that choose or skip tests, which the rerun sets itself.
+const MAVEN_SINGLE =
+  /^(?:-q|-B|-o|-U|-am|--quiet|--batch-mode|--offline|--update-snapshots|--also-make)$|^-P.+|^--(?:projects|file|settings|activate-profiles)=|^-D(?!(?:test|it\.test|skipTests|skipITs|maven\.test\.skip|surefire\.failIfNoSpecifiedTests|failsafe\.failIfNoSpecifiedTests)(?:[="']|$)).+/
+
+function mavenRerun(line, text) {
   const targets = mavenTargets(text)
   if (targets.length === 0) {
     return null
   }
 
-  const tokens = head(command).split(/\s+/)
+  const tokens = words(line)
   const runner = tokens.find(t => /(?:^|[\\/])mvn(?:w|d)?(?:\.cmd)?$/.test(t))
   if (!runner) {
     return null
   }
 
-  // Keep the module selection and quiet/batch flags; drop goals and other flags.
-  const keep = []
-  for (let i = 0; i < tokens.length; i += 1) {
-    const t = tokens[i]
-    if ((t === '-pl' || t === '--projects' || t === '-f' || t === '--file') && tokens[i + 1]) {
-      keep.push(t, tokens[i + 1])
-      i += 1
-    } else if (/^-(?:q|B|o|am)$|^--(?:quiet|batch-mode|offline|also-make)$|^-P\S+/.test(t)) {
-      keep.push(t)
-    }
-  }
+  // Keep what selects the modules and configures the build; drop the goals.
+  const keep = keptFlags(tokens, MAVEN_PAIRS, MAVEN_SINGLE)
   // Failsafe ITs run under verify with -Dit.test, Surefire's tests with -Dtest;
   // both kinds failing at once need verify and both properties.
-  const isIt = t => /(?:IT|ITCase)#/.test(t)
+  const isIt = id => /(?:IT|ITCase)(?:[#$]|$)/.test(id)
   const units = targets.filter(t => !isIt(t))
   const its = targets.filter(isIt)
   const args = []
@@ -97,63 +171,134 @@ function mavenRerun(command, text) {
     args.push(`-Dit.test=${quote(its.join(','))}`, '-Dfailsafe.failIfNoSpecifiedTests=false')
   }
 
-  return [runner, ...keep, its.length > 0 ? 'verify' : 'test', ...args].join(' ')
+  return [...envOf(tokens), runner, ...keep, its.length > 0 ? 'verify' : 'test', ...args].join(' ')
 }
 
-function gradleRerun(command, text) {
-  // FooTest > bar() FAILED   /   com.acme.FooTest > bar FAILED
-  const found = [...text.matchAll(/^([\w.$]+) > (.+) FAILED$/gm)].map(m => `${m[1]}.${m[2].trim().replace(/\(\)$/, '')}`)
-  // A display name with spaces (@DisplayName) cannot be targeted by --tests.
-  const targets = unique(found.filter(t => /^[\w.$]+$/.test(t)))
+// One line of Gradle's test log without the trailing FAILED, e.g.
+// `FooTest > Inner > bar(int) > [1] 1`. Null when the class cannot be named.
+function gradleTarget(line) {
+  const [first, ...rest] = line.split(' > ')
+  if (rest.length === 0 || !/^[\w.$]+$/.test(first)) {
+    return null
+  }
+
+  let cls = first
+  for (const [i, part] of rest.entries()) {
+    const call = part.match(/^([A-Za-z_$][\w$]*)\(.*\)$/)
+    if (call) {
+      return { cls, method: call[1] }
+    }
+    // A display name (or a failure of the class itself): run the whole class.
+    if (!/^[A-Za-z_$][\w$]*$/.test(part) || part === 'classMethod' || part === 'initializationError') {
+      break
+    }
+    if (i === rest.length - 1) {
+      return { cls, method: part }
+    }
+    cls += `$${part}`
+  }
+
+  return { cls, method: null }
+}
+
+function gradleRerun(line, text) {
+  const failed = [...text.matchAll(/^(?!> )(\S.* > .+?) FAILED\s*$/gm)].map(m => gradleTarget(m[1]))
+  // A failure that cannot be named would be silently left out of the rerun.
+  if (failed.length === 0 || failed.includes(null)) {
+    return null
+  }
+  const targets = testIds(failed, '.')
   if (targets.length === 0) {
     return null
   }
 
-  const tokens = head(command).split(/\s+/)
+  const tokens = words(line)
   const runner = tokens.find(t => /(?:^|[\\/])gradlew?(?:\.bat)?$/.test(t))
   if (!runner) {
     return null
   }
-  // The test task the command ran (`:api:test`), else `test`.
-  const task = tokens.find(t => /(?:^|:)(?:test|integrationTest)$/.test(t)) ?? 'test'
+  // The test task the command names (`:api:test`); for a bare `test` or `build`,
+  // the module task Gradle reports as failed.
+  const named = tokens.find(t => /^[\w.:-]*(?:^|:|[a-z])(?:test|Test)$/.test(t))
+  const reported = text.match(/^> Task (:[\w.:-]*[tT]est) FAILED/m)?.[1]
+  const task = !named?.includes(':') && reported && reported !== ':test' ? reported : (named ?? 'test')
+  const keep = keptFlags(tokens, new Set(['-p', '--project-dir']), /^-[PD].+|^--(?:offline|quiet|project-dir=.*)$|^-q$/)
 
-  return [runner, task, ...targets.flatMap(t => ['--tests', quote(t)])].join(' ')
+  return [...envOf(tokens), runner, ...keep, task, ...targets.flatMap(t => ['--tests', quote(t)])].join(' ')
 }
 
-function jsRerun(command, text) {
-  // jest / vitest: "FAIL src/app/foo.spec.ts" (vitest may add " > suite > test")
-  const files = unique([...text.matchAll(/^\s*FAIL\s+(\S+\.(?:spec|test)\.[cm]?[jt]sx?)\b/gm)].map(m => m[1]))
+// jest / vitest: "FAIL src/app/foo.spec.ts", possibly with a project label
+// ("FAIL |web| src/…", "FAIL  web  src/…", as `ng test` prints it).
+const FAILED_FILE = /^\s*FAIL\s+(?:\|[^|\n]+\|\s+|(?!\S+\.(?:spec|test)\.)\S+\s+)?(\S+\.(?:spec|test)\.[cm]?[jt]sx?)\b/gm
+const PKG_PAIRS = new Set(['--prefix', '--cwd', '--filter', '-F', '-C', '--dir', '-w', '--workspace'])
+const PKG_SINGLE = /^--(?:prefix|cwd|filter|dir|workspace)=|^(?:-r|--recursive|--workspaces)$/
+
+// `npm --prefix web run test:unit` -> the same package and script, with `args`.
+function scriptRerun(tokens, at, args) {
+  const pm = baseName(tokens[at])
+  const rest = tokens.slice(at + 1)
+  const keep = keptFlags(rest, PKG_PAIRS, PKG_SINGLE)
+  if (pm === 'yarn' && rest[0] === 'workspace' && rest[1]) {
+    keep.unshift('workspace', rest[1])
+  }
+  const name = rest.find(t => /^(?:test|t)(?::|$)/.test(t)) ?? 'test'
+  const script = name === 'test' || name === 't' ? ['test'] : pm === 'npm' || pm === 'bun' ? ['run', name] : [name]
+
+  return [...envOf(tokens), pm, ...keep, ...script, ...(pm === 'npm' ? ['--'] : []), ...args]
+}
+
+function jsRerun(line, text) {
+  const files = limit([...text.matchAll(FAILED_FILE)].map(m => m[1]))
   if (files.length === 0) {
     return null
   }
 
-  const line = head(command)
-  if (/\bvitest\b/.test(line)) {
-    return `npx vitest run ${files.map(quote).join(' ')}`
-  }
-  if (/\bjest\b/.test(line)) {
-    return `npx jest ${files.map(quote).join(' ')}`
-  }
-  if (/\bng\s+test\b/.test(line)) {
-    return `npx ng test --watch=false ${files.map(f => `--include=${quote(f)}`).join(' ')}`
-  }
-  const pm = line.match(/\b(npm|pnpm|yarn|bun)\b/)?.[1]
-  if (pm) {
-    return `${pm} ${pm === 'npm' ? 'test --' : 'test'} ${files.map(quote).join(' ')}`
+  const tokens = words(line)
+  const runnerAt = tokens.findIndex(t => /^(?:jest|vitest)$/.test(baseName(t)))
+  if (runnerAt >= 0) {
+    const name = baseName(tokens[runnerAt])
+    const before = tokens.slice(0, runnerAt)
+    const bare = before.every(t => ENV_ASSIGNMENT.test(t)) && !/[\\/]/.test(tokens[runnerAt])
+    const keep = keptFlags(
+      tokens.slice(runnerAt + 1),
+      new Set(['-c', '--config', '--project', '--root', '--selectProjects']),
+      /^--(?:config|project|root)=/,
+    )
+
+    return [...before, ...(bare ? ['npx'] : []), tokens[runnerAt], ...(name === 'vitest' ? ['run'] : []), ...keep, ...files.map(quote)].join(' ')
   }
 
-  return null
+  const include = files.map(f => `--include=${quote(f)}`)
+  const ngAt = tokens.findIndex(t => baseName(t) === 'ng')
+  if (ngAt >= 0 && /^(?:test|t)$/.test(tokens[ngAt + 1] ?? '')) {
+    const next = tokens[ngAt + 2]
+    const project = next && !next.startsWith('-') ? [next] : []
+    const keep = keptFlags(tokens.slice(ngAt + 2), new Set(['-c', '--configuration']), /^--configuration=/)
+
+    return [...envOf(tokens), 'npx', 'ng', 'test', ...project, ...keep, '--watch=false', ...include].join(' ')
+  }
+
+  const at = tokens.findIndex(t => /^(?:npm|pnpm|yarn|bun)$/.test(baseName(t)))
+  if (at < 0) {
+    return null
+  }
+  // `npm test` of an Angular project runs `ng test`, which refuses file names.
+  const isAngular = /^> .*\bng (?:test|t)\b|Application bundle generation (?:complete|failed)/m.test(text)
+
+  return scriptRerun(tokens, at, isAngular ? ['--watch=false', ...include] : files.map(quote)).join(' ')
 }
 
-function pytestRerun(command, text) {
+function pytestRerun(line, text) {
   // FAILED tests/test_a.py::test_x - AssertionError
-  const ids = unique([...text.matchAll(/^FAILED\s+(\S+\.py::\S+)/gm)].map(m => m[1]))
+  const ids = limit(
+    [...text.matchAll(/^FAILED\s+(\S+\.py::\S+)/gm)].map(m => m[1]),
+    id => id.split('::')[0],
+  )
   if (ids.length === 0) {
     return null
   }
 
-  const line = head(command)
-  const prefix = line.match(/^(.*?\bpytest\b)/)?.[1] ?? (/-m\s+pytest/.test(line) ? line.match(/^(.*?-m\s+pytest)/)[1] : 'pytest')
+  const prefix = line.match(/^(.*?\bpytest\b)/)?.[1] ?? 'pytest'
 
   return `${prefix} ${ids.map(quote).join(' ')}`
 }

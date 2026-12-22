@@ -18,7 +18,7 @@ const MAX_SESSION_LOGS = 20
 const SHOWN_TURNS = 50
 const STORED_COMMAND_CHARS = 120
 const TOAST_COMMAND_CHARS = 60
-const RERUN_CHARS = 300
+const RERUN_CHARS = 600
 // Reading the same file this many times in one turn, with no successful edit
 // of it in between, is the model looking for something it does not find.
 const READ_LOOP = 3
@@ -38,6 +38,7 @@ const metrics = atom(
     lastTurnCachedTokens: null,
     consecutiveStruggles: 0,
     lastStruggleCommand: null,
+    lastStruggleKey: null,
     lastStruggleReason: null,
     costUsd: null,
     rateLimitPercent: null,
@@ -61,25 +62,69 @@ const RANK = { repeated_error: 4, persistent_failure: 3, read_loop: 2 }
 // Failures of a command that a later success of the same command undoes.
 const RECOVERABLE = new Set(['bash_error', 'test_failure_pattern', 'repeated_error'])
 
+function strongest(current, candidate) {
+  return current && (RANK[current] ?? 0) > (RANK[candidate] ?? 0) ? current : candidate
+}
+
+// Tells two commands apart without keeping them: the displayed copy is cut
+// short, and long commands often differ only at the end.
+function commandKey(command) {
+  if (typeof command !== 'string') {
+    return null
+  }
+  let hash = 0x811c9dc5
+  for (let i = 0; i < command.length; i += 1) {
+    hash = Math.imul(hash ^ command.charCodeAt(i), 0x01000193) >>> 0
+  }
+
+  return `${command.length.toString(36)}.${hash.toString(36)}`
+}
+
 // Marks the current turn as struggling. The same command failing twice in a
 // turn is a loop, which is worth telling apart from two different failures.
 // The decision is made inside the update callback, on the value it is given, so
 // two failures reported at the same time cannot overwrite each other. Once a
 // turn is a loop it stays one: a later, different failure does not downgrade it.
-async function markStruggle($, reason, command, extra = {}) {
+// `pending` holds the commands still failing; `other` the cause that no passing
+// command undoes (a failed edit, a read loop).
+async function markStruggle($, reason, command, key = null, extra = {}) {
   await update($, turn, current => {
-    const repeated = current.struggled && !!command && current.command === command
+    const pending = current.pending ?? []
+    const repeated = !!key && pending.includes(key)
     const candidate = repeated ? 'repeated_error' : reason
-    const kept = current.struggled && (RANK[current.reason] ?? 0) > (RANK[candidate] ?? 0) ? current.reason : candidate
 
     return {
       ...CLEAN_TURN,
       ...current,
       ...extra,
       struggled: true,
-      reason: kept,
+      reason: strongest(current.struggled ? current.reason : null, candidate),
       command: command ?? current.command,
+      key: key ?? current.key ?? null,
+      pending: key && !repeated ? [...pending, key] : pending,
+      other: key ? (current.other ?? null) : strongest(current.other, reason),
     }
+  })
+}
+
+// The command that failed earlier in the turn now passes: the model fixed it,
+// which is the loop working, not a struggle. The turn is clean only when
+// nothing else is left unresolved.
+async function markRecovered($, key) {
+  if (!((await read($, turn)).pending ?? []).includes(key)) {
+    return
+  }
+
+  await update($, turn, current => {
+    const pending = (current.pending ?? []).filter(k => k !== key)
+    if (pending.length > 0) {
+      return { ...current, pending }
+    }
+    if (current.other) {
+      return { ...current, pending, reason: current.other, command: null, key: null, rerun: null }
+    }
+
+    return RECOVERABLE.has(current.reason) ? { ...CLEAN_TURN, reads: current.reads ?? {} } : current
   })
 }
 
@@ -315,10 +360,12 @@ export function register(on, options) {
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     // Commands can carry secrets: only a redacted, shortened copy is kept.
     const safeCommand = redactCommand(e.command, STORED_COMMAND_CHARS)
-    const ran = await callNext(next, e, () => markStruggle($, 'bash_error', safeCommand))
+    const key = commandKey(e.command)
+    const ran = await callNext(next, e, () => markStruggle($, 'bash_error', safeCommand, key))
 
-    // A subagent's commands are not the user-visible turn's struggle.
-    if (e.agentId) {
+    // A subagent's commands are not the user-visible turn's struggle. A refused
+    // call ran nothing: it is neither a failure nor a recovery.
+    if (e.agentId || ran.deny !== undefined) {
       return ran
     }
 
@@ -330,7 +377,7 @@ export function register(on, options) {
       try {
         rerun = redactCommand(suggestRerun(e.command, ran.text), RERUN_CHARS)
       } catch {}
-      await markStruggle($, ran.isError ? 'bash_error' : 'test_failure_pattern', safeCommand, rerun ? { rerun } : {})
+      await markStruggle($, ran.isError ? 'bash_error' : 'test_failure_pattern', safeCommand, key, rerun ? { rerun } : {})
 
       if (modelHints) {
         try {
@@ -339,17 +386,8 @@ export function register(on, options) {
           return hint ? { ...ran, context: [...(Array.isArray(ran.context) ? ran.context : []), hint] } : ran
         } catch {}
       }
-    } else if (safeCommand) {
-      // The command that failed earlier in this turn now passes: the model
-      // fixed it, which is the loop working, not a struggle.
-      const pending = await read($, turn)
-      if (pending.struggled && pending.command === safeCommand && RECOVERABLE.has(pending.reason)) {
-        await update($, turn, current =>
-          current.struggled && current.command === safeCommand && RECOVERABLE.has(current.reason)
-            ? { ...CLEAN_TURN, reads: current.reads ?? {} }
-            : current,
-        )
-      }
+    } else if (key) {
+      await markRecovered($, key)
     }
 
     return ran
@@ -362,7 +400,7 @@ export function register(on, options) {
     on('tool.call', { tool }, async ($, e, next) => {
       const ran = await callNext(next, e, () => markStruggle($, 'edit_error', null))
 
-      if (e.agentId) {
+      if (e.agentId || ran.deny !== undefined) {
         return ran
       }
 
@@ -387,7 +425,7 @@ export function register(on, options) {
     const ran = await next(e)
     const path = e.file_path
 
-    if (e.agentId || ran.isError || typeof path !== 'string') {
+    if (e.agentId || ran.deny !== undefined || ran.isError || typeof path !== 'string') {
       return ran
     }
 
@@ -438,9 +476,10 @@ export function register(on, options) {
     const current = await read($, turn)
     const prev = await read($, metrics)
     const { struggled, command } = current
+    const key = current.key ?? null
     // The same command failing again, turn after turn, is not a one-off.
     const persistent =
-      struggled && !!command && prev.consecutiveStruggles > 0 && prev.lastStruggleCommand === command && current.reason !== 'repeated_error'
+      struggled && !!key && prev.consecutiveStruggles > 0 && prev.lastStruggleKey === key && current.reason !== 'repeated_error'
     const reason = persistent ? 'persistent_failure' : current.reason
     // An interrupted turn, an API error or a refusal says nothing about the
     // streak: a clean one resets it, a struggling one still counts.
@@ -457,7 +496,8 @@ export function register(on, options) {
       lastTurnTokens,
       lastTurnCachedTokens,
       consecutiveStruggles,
-      lastStruggleCommand: struggled ? (command ?? prev.lastStruggleCommand) : neutral ? prev.lastStruggleCommand : null,
+      lastStruggleCommand: struggled ? command : neutral ? prev.lastStruggleCommand : null,
+      lastStruggleKey: struggled ? key : neutral ? (prev.lastStruggleKey ?? null) : null,
       lastStruggleReason: struggled ? reason : neutral ? (prev.lastStruggleReason ?? null) : null,
       costUsd: costUsd ?? prev.costUsd ?? null,
       rateLimitPercent,
@@ -632,6 +672,7 @@ export function register(on, options) {
       lastTurnCachedTokens: null,
       consecutiveStruggles: 0,
       lastStruggleCommand: null,
+      lastStruggleKey: null,
       lastStruggleReason: null,
       costUsd: null,
       rateLimitPercent: null,
