@@ -1,7 +1,7 @@
 name: prepare-release
 
 # Parte a mano (Actions -> prepare-release -> Run workflow): bump di versione (CHANGELOG e manifest .claude-plugin; pom.xml e package.json solo se presenti)
-# su develop e PR develop -> main "Release vX.Y.Z" con le note nel corpo.
+# su develop e PR develop -> main "chore: release vX.Y.Z" con le note nel corpo.
 # Per far partire i check sulla PR serve il secret RELEASE_PAT (PAT con contents e pull-requests in scrittura):
 # le PR create con GITHUB_TOKEN non attivano altri workflow. Serve anche, nelle impostazioni del repo,
 # "Allow GitHub Actions to create and approve pull requests".
@@ -63,4 +63,4 @@ jobs:
           git push origin HEAD:develop
           awk -v v="$V" '/^## \[/{ if (p) exit; if (index($0,"["v"]")) p=1 } p' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
           printf '\n\n---\nMerge con **merge commit** (non squash), senza eliminare develop. La release parte da sola al merge.\n' >> "$RUNNER_TEMP/notes.md"
-          gh pr create --base main --head develop --title "Release v$V" --body-file "$RUNNER_TEMP/notes.md"
+          gh pr create --base main --head develop --title "chore: release v$V" --body-file "$RUNNER_TEMP/notes.md"
