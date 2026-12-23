@@ -82,10 +82,11 @@ Struttura: `.claude-plugin/` (manifest + marketplace), `hooks/` (modulo), `types
 
 ## Impostazioni repo da attivare una volta
 
-- Settings → General → Pull Requests: solo **merge commit** (disattiva squash e rebase); non attivare "Automatically delete head branches" (`develop` non va eliminato)
+- Settings → General → Pull Requests: solo **merge commit** (disattiva squash e rebase); "Automatically delete head branches" si può attivare solo se la ruleset su `develop` qui sotto è attiva, altrimenti il merge verso `main` elimina `develop`
 - Settings → Actions → General → Workflow permissions: **Read and write** + **Allow GitHub Actions to create and approve pull requests** (serve a prepare-release)
-- Settings → Rules → Rulesets: importa `protect-main.json` (richiede i check `checks`, da `ci.yml`, e `release-version`, da `release-guard.yml`; solo merge commit)
-- Secret `RELEASE_PAT` (PAT con `contents` e `pull-requests` in scrittura): fa partire i check sulla PR di release; senza, serve il bypass della ruleset
+- Settings → Rules → Rulesets: importa `protect-main.json` (richiede i check `checks`, da `ci.yml`, e `release-version`, da `release-guard.yml`; solo merge commit, bypass list vuota)
+- Settings → Rules → Rulesets: ruleset su `develop` con **Restrict deletions** e **Block force pushes**, bypass list vuota
+- Secret `RELEASE_PAT` (PAT con `contents` e `pull-requests` in scrittura): fa partire i check sulla PR di release; senza, la PR di release resta bloccata finché non la chiudi e riapri a mano (non aggiungere un bypass alla ruleset)
 
 ## Automazioni
 
