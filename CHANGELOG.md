@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.10.3] — 2026-12-23
+
+### Changed
+- Release tooling: ruleset without bypass actors and conventional title for release pull requests. No change to the plugin itself.
+
 ## [0.10.2] — 2026-12-22
 
 ### Correzioni
