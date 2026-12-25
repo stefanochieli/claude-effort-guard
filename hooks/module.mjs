@@ -26,6 +26,7 @@ const RECENT_TURNS = 30
 const TOUCHED_FILES = 10
 const PANE = 'effort-guard'
 const EDIT_TOOLS = ['Edit', 'MultiEdit', 'Write', 'NotebookEdit']
+const SHELL_TOOLS = ['Bash', 'PowerShell']
 
 let sessionCounter = 0
 
@@ -173,6 +174,12 @@ async function callNext(next, e, onThrow) {
 
     throw err
   }
+}
+
+// A command sent to the background (asked for, or after a timeout) has not
+// finished: its output says nothing about whether it passes.
+function inBackground(e, ran) {
+  return !!(e.run_in_background || ran.result?.backgroundTaskId)
 }
 
 // Reads of one file are counted per range, so that paging through a large
@@ -357,41 +364,44 @@ export function register(on, options) {
   // ones included), not at `prompt.submit`: a message sent while a turn runs
   // would otherwise wipe the failures it has already recorded.
 
-  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    // Commands can carry secrets: only a redacted, shortened copy is kept.
-    const safeCommand = redactCommand(e.command, STORED_COMMAND_CHARS)
-    const key = commandKey(e.command)
-    const ran = await callNext(next, e, () => markStruggle($, 'bash_error', safeCommand, key))
+  // PowerShell is the shell tool of Claude Code on Windows.
+  for (const tool of SHELL_TOOLS) {
+    on('tool.call', { tool }, async ($, e, next) => {
+      // Commands can carry secrets: only a redacted, shortened copy is kept.
+      const safeCommand = redactCommand(e.command, STORED_COMMAND_CHARS)
+      const key = commandKey(e.command)
+      const ran = await callNext(next, e, () => markStruggle($, 'bash_error', safeCommand, key))
 
-    // A subagent's commands are not the user-visible turn's struggle. A refused
-    // call ran nothing: it is neither a failure nor a recovery.
-    if (e.agentId || ran.deny !== undefined) {
-      return ran
-    }
-
-    const failed = ran.isError || looksLikeTestFailure(e.command, ran.text)
-
-    if (failed) {
-      // A narrower command for the failing tests, redacted like the command.
-      let rerun = null
-      try {
-        rerun = redactCommand(suggestRerun(e.command, ran.text), RERUN_CHARS)
-      } catch {}
-      await markStruggle($, ran.isError ? 'bash_error' : 'test_failure_pattern', safeCommand, key, rerun ? { rerun } : {})
-
-      if (modelHints) {
-        try {
-          const hint = await takeToolHint($, safeCommand, rerun, threshold)
-
-          return hint ? { ...ran, context: [...(Array.isArray(ran.context) ? ran.context : []), hint] } : ran
-        } catch {}
+      // A subagent's commands are not the user-visible turn's struggle. A refused
+      // call ran nothing: it is neither a failure nor a recovery.
+      if (e.agentId || ran.deny !== undefined) {
+        return ran
       }
-    } else if (key) {
-      await markRecovered($, key)
-    }
 
-    return ran
-  })
+      const failed = ran.isError || looksLikeTestFailure(e.command, ran.text)
+
+      if (failed) {
+        // A narrower command for the failing tests, redacted like the command.
+        let rerun = null
+        try {
+          rerun = redactCommand(suggestRerun(e.command, ran.text, { powershell: tool === 'PowerShell' }), RERUN_CHARS)
+        } catch {}
+        await markStruggle($, ran.isError ? 'bash_error' : 'test_failure_pattern', safeCommand, key, rerun ? { rerun } : {})
+
+        if (modelHints) {
+          try {
+            const hint = await takeToolHint($, safeCommand, rerun, threshold)
+
+            return hint ? { ...ran, context: [...(Array.isArray(ran.context) ? ran.context : []), hint] } : ran
+          } catch {}
+        }
+      } else if (key && !inBackground(e, ran)) {
+        await markRecovered($, key)
+      }
+
+      return ran
+    })
+  }
 
   // A failed edit (e.g. old_string not found) means the model is working from
   // a stale picture of the file. A successful one is remembered for /compact
