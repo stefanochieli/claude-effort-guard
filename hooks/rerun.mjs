@@ -303,15 +303,40 @@ function pytestRerun(line, text) {
   return `${prefix} ${ids.map(quote).join(' ')}`
 }
 
+// `docker compose run app mvn test` runs in the container: that part is kept as
+// it is, and only what follows is narrowed.
+const CONTAINER = /^(?:docker|docker-compose|podman|kubectl|ssh)$/
+const INNER_RUNNER = /^(?:mvnw?|mvnd|gradlew?|jest|vitest|ng|npm|npx|pnpm|yarn|bun|pytest|python3?)$/
+
+function splitContainer(line) {
+  const tokens = words(line)
+  const first = tokens.find(t => !ENV_ASSIGNMENT.test(t))
+  if (!first || !CONTAINER.test(baseName(first))) {
+    return { wrapper: '', line }
+  }
+  const at = tokens.findIndex((t, i) => i > 0 && INNER_RUNNER.test(baseName(t)))
+
+  // No runner to be seen (a quoted `sh -c`): nothing can be narrowed safely.
+  return at < 0 ? { wrapper: '', line: '' } : { wrapper: `${tokens.slice(0, at).join(' ')} `, line: tokens.slice(at).join(' ') }
+}
+
+// PowerShell splits a bare `-Dsurefire.x=false` at the dot.
+function forPowerShell(rerun) {
+  return words(rerun)
+    .map(w => (w.startsWith('-D') ? `'${w.replace(/'/g, '')}'` : w))
+    .join(' ')
+}
+
 // Returns a narrower command, or null when the output names no failed test
 // this knows how to target.
-export function suggestRerun(command, text) {
+export function suggestRerun(command, text, { powershell = false } = {}) {
   if (typeof command !== 'string' || typeof text !== 'string' || !text) {
     return null
   }
 
   const tail = text.slice(-TAIL_CHARS).replace(ANSI, '')
-  const { line, prefix } = locate(command)
+  const { line: found, prefix } = locate(command)
+  const { wrapper, line } = splitContainer(found)
 
   let rerun
   if (/(?:^|[\s\\/])mvn(?:w|d)?(?:\.cmd)?\b/.test(line)) {
@@ -324,5 +349,5 @@ export function suggestRerun(command, text) {
     rerun = jsRerun(line, tail)
   }
 
-  return rerun ? `${prefix}${rerun}` : null
+  return rerun ? `${prefix}${wrapper}${powershell ? forPowerShell(rerun) : rerun}` : null
 }

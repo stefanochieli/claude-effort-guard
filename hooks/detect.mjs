@@ -284,7 +284,7 @@ export function redactCommand(command, max = 60) {
     // A token used as the user name of a URL: https://ghp_abc@github.com
     .replace(/:\/\/(?:gh[pousr]_|github_pat_|glpat-|npm_|xox[abp]-)[\w-]*@/g, '://***@')
     // Tokens that are recognisable by their shape, wherever they appear.
-    .replace(/\b(?:gh[pousr]_|github_pat_|glpat-|npm_)[A-Za-z0-9_-]{20,}|\b(?:xox[abprs]-|sk-ant-)[\w-]{6,}|\bsk-[A-Za-z0-9]{20,}|\bAKIA[A-Z0-9]{16}\b|\beyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]*/g, '***')
+    .replace(/\b(?:gh[pousr]_|github_pat_|glpat-|npm_)[A-Za-z0-9_-]{20,}|\b(?:xox[abprs]-|sk-ant-)[\w-]{6,}|\bsk-(?:proj|svcacct|admin)-[\w-]{8,}|\bsk-[A-Za-z0-9]{20,}|\bAKIA[A-Z0-9]{16}\b|\beyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]*/g, '***')
     .replace(new RegExp(String.raw`(--?(?:password|passwd|token|secret|api-?key|auth|pwd)(?:=|\s+))${value}`, 'gi'), '$1***')
     // Short flags that mean "password" only for these programs (`mkdir -p` and `ssh -p` are not).
     .replace(/(\bsshpass\s+-p\s*)\S+/g, '$1***')
@@ -301,7 +301,14 @@ export function redactCommand(command, max = 60) {
     .replace(/(\s(?:-u|--user)(?:=|\s+))(["'])[^\s:"']+:[^"']*\2/g, '$1$2***$2')
     // curl -u user:password
     .replace(/(\s(?:-u|--user)(?:=|\s+))[^\s:]+:\S+/g, '$1***')
-    // Headers such as "X-API-Key: abc" (the Authorization one is covered above).
+    // Cookies carry sessions: everything up to the closing quote goes.
+    .replace(/(\b(?:set-)?cookie[ \t]*:[ \t]*)[^"'\n]+/gi, '$1***')
+    // htpasswd -b takes the password as its last argument.
+    .replace(
+      /(\bhtpasswd(?:[ \t]+-[ac-zA-Z]+)*[ \t]+-[ac-zA-Z]*b[a-zA-Z]*(?:[ \t]+[^\s|;&>]+)*[ \t]+)(?:"[^"]*"|'[^']*'|[^\s|;&>"']+)(?=[ \t]*(?:$|[|;&>\n]))/g,
+      '$1***',
+    )
+    // Headers such as "X-API-Key: abc\" (the Authorization one is covered above).
     .replace(/(\b(?:authorization|x-[\w-]*|api-?key|auth-?token|access-?token)\s*:\s*)[^\s"']+/gi, '$1***')
 
   return cut || clean.length > max ? `${clean.slice(0, max)}…` : clean
