@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.4] — 2026-12-25
+
+### Correzioni
+
+- cover PowerShell, background and container runs, redact more secrets
+
 ## [0.10.3] — 2026-12-23
 
 ### Changed

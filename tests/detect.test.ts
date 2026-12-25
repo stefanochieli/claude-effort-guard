@@ -245,3 +245,13 @@ test('redactCommand hides Java keystore, openssl and quoted curl passwords', () 
 
   for (const secret of ['changeit', 's3cret', 'abc', 'pa ss']) expect(shown).not.toContain(secret)
 })
+
+test('redactCommand hides project-scoped API keys, cookies and htpasswd passwords', () => {
+  const shown = redactCommand(
+    'export OPENAI=sk-proj-abcdEFGH_1234-ijkl; curl -H "Cookie: session=abcdef123456; t=zzz999" u; htpasswd -b users bob pass123',
+    300,
+  )
+
+  for (const secret of ['abcdEFGH', 'abcdef123456', 'zzz999', 'pass123']) expect(shown).not.toContain(secret)
+  expect(shown).toContain('htpasswd -b users bob ***')
+})

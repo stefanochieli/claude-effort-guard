@@ -123,3 +123,20 @@ test('the package, the script and the runner config stay in the rerun', () => {
   expect(suggestRerun('yarn workspace api test', out)).toBe('yarn workspace api test src/a.spec.ts')
   expect(suggestRerun('CI=1 npx jest -c jest.e2e.js --runInBand', out)).toBe('CI=1 npx jest -c jest.e2e.js src/a.spec.ts')
 })
+
+test('a run inside a container is rerun inside it', () => {
+  const out = '[ERROR]   FooTest.bar:12 expected\n[INFO] BUILD FAILURE'
+
+  expect(suggestRerun('docker compose -f ci.yml run --rm app mvn test', out)).toBe(
+    'docker compose -f ci.yml run --rm app mvn test -Dtest=FooTest#bar -Dsurefire.failIfNoSpecifiedTests=false',
+  )
+  expect(suggestRerun('docker compose run app sh -c "mvn test"', out)).toBeNull()
+})
+
+test('PowerShell gets the -D properties quoted', () => {
+  const out = '[ERROR]   FooTest.bar:12 expected\n[INFO] BUILD FAILURE'
+
+  expect(suggestRerun('.\\mvnw.cmd test', out, { powershell: true })).toBe(
+    ".\\mvnw.cmd test '-Dtest=FooTest#bar' '-Dsurefire.failIfNoSpecifiedTests=false'",
+  )
+})

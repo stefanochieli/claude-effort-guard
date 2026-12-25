@@ -738,3 +738,27 @@ test('a refused Bash call does not count as the command passing', async ($, on) 
 
   expect(await lastLine($)).toContain('STRUGGLE')
 })
+
+test('a failing command relaunched in the background stays failing', async ($, on) => {
+  const state = { text: '2 tests, 1 failing' }
+  engine(on, state, [])
+
+  await $.prompt.submit({ text: 'go' })
+  await $.tool.call({ tool: 'Bash', command: 'npm test' })
+  state.text = 'Command running in background with ID: abc'
+  await $.tool.call({ tool: 'Bash', command: 'npm test', run_in_background: true })
+  await $.turn.complete(turnDone('a'))
+
+  expect((await $.command.run({ command: 'effort-log' })).text).toContain('STRUGGLE')
+})
+
+test('a failing test run through the PowerShell tool is a struggle', async ($, on) => {
+  engine(on, { text: 'ok' }, [])
+  on('tool.call', { tool: 'PowerShell' }, () => ({ result: { stdout: 'BUILD FAILURE', stderr: '' }, text: 'BUILD FAILURE' }))
+
+  await $.prompt.submit({ text: 'go' })
+  await $.tool.call({ tool: 'PowerShell', command: '.\\mvnw.cmd test' })
+  await $.turn.complete(turnDone('b'))
+
+  expect((await $.command.run({ command: 'effort-log' })).text).toContain('STRUGGLE')
+})
