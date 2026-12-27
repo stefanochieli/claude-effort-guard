@@ -81,6 +81,13 @@ function commandKey(command) {
   return `${command.length.toString(36)}.${hash.toString(36)}`
 }
 
+// The local time of a log entry; the log itself keeps UTC.
+function clock(ts) {
+  const date = new Date(ts)
+
+  return Number.isNaN(date.getTime()) ? '--:--:--' : date.toTimeString().slice(0, 8)
+}
+
 // Marks the current turn as struggling. The same command failing twice in a
 // turn is a loop, which is worth telling apart from two different failures.
 // The decision is made inside the update callback, on the value it is given, so
@@ -153,10 +160,13 @@ async function takeToolHint($, command, rerun, threshold) {
   return hint
 }
 
+// Claude Code's default, 4 seconds, is easy to miss at the end of a turn.
+const TOAST_MS = 15000
+
 // A toast is cosmetic: a host without one must not cost the rest of the hook.
 function toast($, text) {
   try {
-    $.ui.toast(text)
+    $.ui.toast(text, { timeoutMs: TOAST_MS })
   } catch {}
 }
 
@@ -245,7 +255,7 @@ async function pruneLogs($) {
 }
 
 function logUnavailable(failed) {
-  return failed ? 'effort-guard: the log could not be read from the plugin store.' : 'effort-guard: no turns logged yet.'
+  return failed ? 'the log could not be read from the plugin store.' : 'no turns logged yet.'
 }
 
 // `/effort-log all`, `/effort-summary all`: every project; otherwise the
@@ -545,7 +555,7 @@ export function register(on, options) {
     if (struggled && consecutiveStruggles % threshold === 0) {
       toast(
         $,
-        `effort-guard: ${consecutiveStruggles} struggling turns in a row (failed commands/tests` +
+        `${consecutiveStruggles} struggling turns in a row (failed commands/tests` +
           `${reason ? `, last cause: ${reason}` : ''})` +
           `${command ? `, last: ${command.slice(0, TOAST_COMMAND_CHARS)}` : ''}. ` +
           `Consider switching to a stronger model or raising effort one level.`,
@@ -554,7 +564,7 @@ export function register(on, options) {
 
     // A narrower rerun, offered once per distinct suggestion.
     if (current.rerun && current.rerun !== prev.rerunHint) {
-      toast($, `effort-guard: rerun only the failing tests: ${current.rerun.slice(0, 120)} (/effort-rerun copies it)`)
+      toast($, `rerun only the failing tests: ${current.rerun.slice(0, 120)} (/effort-rerun copies it)`)
     }
 
     // Fires once, when the context first crosses the limit.
@@ -564,7 +574,7 @@ export function register(on, options) {
       contextPercent >= contextThreshold &&
       (prev.lastKnownContextPercent ?? 0) < contextThreshold
     ) {
-      toast($, `effort-guard: context at ${contextPercent}%. Consider /compact or starting a fresh session.`)
+      toast($, `context at ${contextPercent}%. Consider /compact or starting a fresh session.`)
     }
 
     // Fires once, when a rate-limit window first crosses the limit.
@@ -576,7 +586,7 @@ export function register(on, options) {
     ) {
       toast(
         $,
-        `effort-guard: rate limit at ${rateLimitPercent}%. Prefer a lighter model or lower effort for routine work.`,
+        `rate limit at ${rateLimitPercent}%. Prefer a lighter model or lower effort for routine work.`,
       )
     }
 
@@ -655,7 +665,7 @@ export function register(on, options) {
 
     return {
       text:
-        `effort-guard: ${list.length} turns${scope}, ${struggled.length} struggling` +
+        `${list.length} turns${scope}, ${struggled.length} struggling` +
         `${struggled.length > 0 ? ` (${Math.round((struggled.length / list.length) * 100)}%: ${causes})` : ''}` +
         `${top ? `, most common: ${top[0]}` : ''}, peak context ${peak}%${cost ? `, cost ${cost}` : ''}.`,
     }
@@ -672,7 +682,7 @@ export function register(on, options) {
         }
       }
     } catch {
-      return { text: 'effort-guard: the log could not be cleared from the plugin store.' }
+      return { text: 'the log could not be cleared from the plugin store.' }
     }
 
     await update($, metrics, () => ({
@@ -693,14 +703,14 @@ export function register(on, options) {
     await update($, turn, () => ({ ...CLEAN_TURN }))
     await update($, recent, () => [])
 
-    return { text: `effort-guard: log cleared (${removed} stored log${removed === 1 ? '' : 's'}), streak reset.` }
+    return { text: `log cleared (${removed} stored log${removed === 1 ? '' : 's'}), streak reset.` }
   })
 
   on('command.run', { command: 'effort-rerun' }, async $ => {
     const m = await read($, metrics)
 
     if (!m.rerunHint) {
-      return { text: 'effort-guard: no failing tests to rerun.' }
+      return { text: 'no failing tests to rerun.' }
     }
 
     let copied = false
@@ -735,9 +745,9 @@ export function register(on, options) {
       try {
         await $.fs.write(path, body)
 
-        return { text: `effort-guard: ${list.length} turns written to ${path}.` }
+        return { text: `${list.length} turns written to ${path}.` }
       } catch (err) {
-        return { text: `effort-guard: could not write ${path} (${err?.message ?? 'error'}).` }
+        return { text: `could not write ${path} (${err?.message ?? 'error'}).` }
       }
     }
 
@@ -748,8 +758,8 @@ export function register(on, options) {
 
     return {
       text: copied
-        ? `effort-guard: ${list.length} turns copied as ${isJson ? 'JSON' : 'CSV'}.`
-        : `effort-guard: nothing could be copied here; pass a path, e.g. /effort-export ${isJson ? 'json ' : ''}effort-log.${isJson ? 'json' : 'csv'}`,
+        ? `${list.length} turns copied as ${isJson ? 'JSON' : 'CSV'}.`
+        : `nothing could be copied here; pass a path, e.g. /effort-export ${isJson ? 'json ' : ''}effort-log.${isJson ? 'json' : 'csv'}`,
     }
   })
 
@@ -757,9 +767,9 @@ export function register(on, options) {
     try {
       const { isPlaced } = await $.ui.open({ id: PANE, title: 'Effort guard' })
 
-      return { text: isPlaced ? 'effort-guard: pane opened.' : 'effort-guard: this surface cannot show the pane; use /effort-log.' }
+      return { text: isPlaced ? 'pane opened.' : 'this surface cannot show the pane; use /effort-log.' }
     } catch {
-      return { text: 'effort-guard: the pane could not be opened here; use /effort-log.' }
+      return { text: 'the pane could not be opened here; use /effort-log.' }
     }
   })
 
@@ -797,7 +807,7 @@ export function register(on, options) {
             h(
               Text,
               { dimColor: !t.struggled },
-              `${String(t.ts).slice(11, 19)} ${bar(t.contextPercent)} ${String(t.contextPercent ?? '?').padStart(3)}%  ${t.struggled ? t.reason : 'ok'}`,
+              `${clock(t.ts)} ${bar(t.contextPercent)} ${String(t.contextPercent ?? '?').padStart(3)}%  ${t.struggled ? t.reason : 'ok'}`,
             ),
           ),
     )

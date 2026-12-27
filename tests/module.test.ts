@@ -9,6 +9,9 @@ function engine(on: any, state: { text: string }, toasts: string[]) {
   mock.store(on)
   on('ui.toast', ($: any, e: any) => {
     toasts.push(e.text)
+    // Longer than the default, and no prefix: Claude Code shows the plugin name.
+    expect(e.timeoutMs).toBe(15000)
+    expect(e.text).not.toMatch(/^effort-guard/)
 
     return { value: undefined }
   })
@@ -294,7 +297,9 @@ test('/effort-reset clears the log and the streak', async ($, on) => {
   await runTurn($, 'a')
   await runTurn($, 'b')
 
-  expect((await $.command.run({ command: 'effort-reset' })).text).toContain('log cleared')
+  // Claude Code puts the plugin's name in front of a reply: no prefix of its own.
+  expect((await $.command.run({ command: 'effort-reset' })).text).toMatch(/^log cleared/)
+  expect((await $.command.run({ command: 'effort-rerun' })).text).toMatch(/^no failing tests/)
   expect((await $.command.run({ command: 'effort-log' })).text).toContain('no turns logged yet')
 })
 
@@ -469,6 +474,9 @@ test('/effort-export writes CSV to a path, or copies JSON', async ($, on) => {
 test('the pane lists the recent turns and the causes', async ($, on) => {
   engine(on, { text: '1 failing' }, [])
   await runTurn($, 'a')
+  // The log is in UTC, the pane in local time.
+  const ts = (await $.command.run({ command: 'effort-log' })).text.split(' ')[0]
+  const local = new Date(ts).toTimeString().slice(0, 8)
 
   for (const surface of ['terminal', 'desktop'] as const) {
     const pane = await $.ui.mount({
@@ -480,6 +488,7 @@ test('the pane lists the recent turns and the causes', async ($, on) => {
     } as any)
     const text = (await pane.findAll({ type: 'Text' })).map((t: any) => t.text).join('\n')
     expect(text).toContain('streak 1/3')
+    expect(text).toContain(`${local} `)
     expect(text).toContain('causes: test_failure_pattern x1')
     await pane.unmount()
   }
