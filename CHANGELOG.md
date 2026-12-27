@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.5] — 2026-12-27
+
+### Correzioni
+
+- keep toasts visible longer, drop duplicate prefix, show local time in the pane
+
 ## [0.10.4] — 2026-12-25
 
 ### Correzioni
